@@ -1,3 +1,5 @@
+from typing import Any
+
 import anyio
 import click
 import mcp.types as types
@@ -108,9 +110,7 @@ def main(port: int, transport: str) -> int:
 
         async def arun():
             async with stdio_server() as streams:
-                await app.run(
-                    streams[0], streams[1], app.create_initialization_options()
-                )
+                await app.run(streams[0], streams[1], app.create_initialization_options())
 
         anyio.run(arun)
 

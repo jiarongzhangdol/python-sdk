@@ -1,3 +1,9 @@
+# NOTE: Those were added because we actually want to test wrong type annotations.
+# pyright: reportUnknownParameterType=false
+# pyright: reportMissingParameterType=false
+# pyright: reportUnknownArgumentType=false
+# pyright: reportUnknownLambdaType=false
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any, TypedDict
 
@@ -7,6 +13,7 @@ from dirty_equals import IsPartialDict
 from pydantic import BaseModel, Field
 
 from mcp.server.fastmcp.utilities.func_metadata import func_metadata
+from mcp.types import CallToolResult
 
 
 class SomeInputModelA(BaseModel):
@@ -58,7 +65,7 @@ def complex_arguments_fn(
     an_int_with_equals_field: int = Field(1, ge=0),
     int_annotated_with_default: Annotated[int, Field(description="hey")] = 5,
 ) -> str:
-    _ = (
+    _: Any = (
         an_int,
         must_be_none,
         must_be_none_dumb_annotation,
@@ -240,7 +247,7 @@ def test_structured_output_dict_str_types():
 @pytest.mark.anyio
 async def test_lambda_function():
     """Test lambda function schema and validation"""
-    fn = lambda x, y=5: x  # noqa: E731
+    fn: Callable[[str, int], str] = lambda x, y=5: x  # noqa: E731
     meta = func_metadata(lambda x, y=5: x)
 
     # Test schema
@@ -828,6 +835,93 @@ def test_unstructured_output_unannotated_class():
     assert meta.output_schema is None
 
 
+def test_tool_call_result_is_unstructured_and_not_converted():
+    def func_returning_call_tool_result() -> CallToolResult:
+        return CallToolResult(content=[])
+
+    meta = func_metadata(func_returning_call_tool_result)
+
+    assert meta.output_schema is None
+    assert isinstance(meta.convert_result(func_returning_call_tool_result()), CallToolResult)
+
+
+def test_tool_call_result_annotated_is_structured_and_converted():
+    class PersonClass(BaseModel):
+        name: str
+
+    def func_returning_annotated_tool_call_result() -> Annotated[CallToolResult, PersonClass]:
+        return CallToolResult(content=[], structuredContent={"name": "Brandon"})
+
+    meta = func_metadata(func_returning_annotated_tool_call_result)
+
+    assert meta.output_schema == {
+        "type": "object",
+        "properties": {
+            "name": {"title": "Name", "type": "string"},
+        },
+        "required": ["name"],
+        "title": "PersonClass",
+    }
+    assert isinstance(meta.convert_result(func_returning_annotated_tool_call_result()), CallToolResult)
+
+
+def test_tool_call_result_annotated_is_structured_and_invalid():
+    class PersonClass(BaseModel):
+        name: str
+
+    def func_returning_annotated_tool_call_result() -> Annotated[CallToolResult, PersonClass]:
+        return CallToolResult(content=[], structuredContent={"person": "Brandon"})
+
+    meta = func_metadata(func_returning_annotated_tool_call_result)
+
+    with pytest.raises(ValueError):
+        meta.convert_result(func_returning_annotated_tool_call_result())
+
+
+def test_tool_call_result_in_optional_is_rejected():
+    """Test that Optional[CallToolResult] raises InvalidSignature"""
+
+    from mcp.server.fastmcp.exceptions import InvalidSignature
+
+    def func_optional_call_tool_result() -> CallToolResult | None:
+        return CallToolResult(content=[])
+
+    with pytest.raises(InvalidSignature) as exc_info:
+        func_metadata(func_optional_call_tool_result)
+
+    assert "Union or Optional" in str(exc_info.value)
+    assert "CallToolResult" in str(exc_info.value)
+
+
+def test_tool_call_result_in_union_is_rejected():
+    """Test that Union[str, CallToolResult] raises InvalidSignature"""
+
+    from mcp.server.fastmcp.exceptions import InvalidSignature
+
+    def func_union_call_tool_result() -> str | CallToolResult:
+        return CallToolResult(content=[])
+
+    with pytest.raises(InvalidSignature) as exc_info:
+        func_metadata(func_union_call_tool_result)
+
+    assert "Union or Optional" in str(exc_info.value)
+    assert "CallToolResult" in str(exc_info.value)
+
+
+def test_tool_call_result_in_pipe_union_is_rejected():
+    """Test that str | CallToolResult raises InvalidSignature"""
+    from mcp.server.fastmcp.exceptions import InvalidSignature
+
+    def func_pipe_union_call_tool_result() -> str | CallToolResult:
+        return CallToolResult(content=[])
+
+    with pytest.raises(InvalidSignature) as exc_info:
+        func_metadata(func_pipe_union_call_tool_result)
+
+    assert "Union or Optional" in str(exc_info.value)
+    assert "CallToolResult" in str(exc_info.value)
+
+
 def test_structured_output_with_field_descriptions():
     """Test that Field descriptions are preserved in structured output"""
 
@@ -899,7 +993,7 @@ def test_structured_output_unserializable_type_error():
     class ConfigWithCallable:
         name: str
         # Callable defaults are not JSON serializable and will trigger Pydantic warnings
-        callback: Any = lambda x: x * 2
+        callback: Callable[[Any], Any] = lambda x: x * 2
 
     def func_returning_config_with_callable() -> ConfigWithCallable:
         return ConfigWithCallable()
@@ -955,7 +1049,7 @@ def test_structured_output_aliases():
 
     # Check that the actual output uses aliases too
     result = ModelWithAliases(**{"first": "hello", "second": "world"})
-    unstructured_content, structured_content = meta.convert_result(result)
+    _, structured_content = meta.convert_result(result)
 
     # The structured content should use aliases to match the schema
     assert "first" in structured_content
@@ -967,7 +1061,7 @@ def test_structured_output_aliases():
 
     # Also test the case where we have a model with defaults to ensure aliases work in all cases
     result_with_defaults = ModelWithAliases()  # Uses default None values
-    unstructured_content_defaults, structured_content_defaults = meta.convert_result(result_with_defaults)
+    _, structured_content_defaults = meta.convert_result(result_with_defaults)
 
     # Even with defaults, should use aliases in output
     assert "first" in structured_content_defaults

@@ -4,15 +4,20 @@ Integration tests for FastMCP server functionality.
 These tests validate the proper functioning of FastMCP features using focused,
 single-feature servers across different transports (SSE and StreamableHTTP).
 """
+# TODO(Marcelo): The `examples` package is not being imported as package. We need to solve this.
+# pyright: reportUnknownMemberType=false
+# pyright: reportMissingImports=false
+# pyright: reportUnknownVariableType=false
+# pyright: reportUnknownArgumentType=false
 
 import json
 import multiprocessing
 import socket
-import time
 from collections.abc import Generator
 
 import pytest
 import uvicorn
+from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 from pydantic import AnyUrl
 
 from examples.snippets.servers import (
@@ -29,33 +34,46 @@ from examples.snippets.servers import (
 )
 from mcp.client.session import ClientSession
 from mcp.client.sse import sse_client
-from mcp.client.streamable_http import streamablehttp_client
+from mcp.client.streamable_http import GetSessionIdCallback, streamablehttp_client
+from mcp.shared.context import RequestContext
+from mcp.shared.message import SessionMessage
+from mcp.shared.session import RequestResponder
 from mcp.types import (
+    ClientResult,
+    CreateMessageRequestParams,
     CreateMessageResult,
+    ElicitRequestParams,
     ElicitResult,
     GetPromptResult,
     InitializeResult,
     LoggingMessageNotification,
+    LoggingMessageNotificationParams,
+    NotificationParams,
     ProgressNotification,
+    ProgressNotificationParams,
     ReadResourceResult,
     ResourceListChangedNotification,
     ServerNotification,
+    ServerRequest,
     TextContent,
     TextResourceContents,
     ToolListChangedNotification,
 )
+from tests.test_helpers import wait_for_server
 
 
 class NotificationCollector:
     """Collects notifications from the server for testing."""
 
     def __init__(self):
-        self.progress_notifications: list = []
-        self.log_messages: list = []
-        self.resource_notifications: list = []
-        self.tool_notifications: list = []
+        self.progress_notifications: list[ProgressNotificationParams] = []
+        self.log_messages: list[LoggingMessageNotificationParams] = []
+        self.resource_notifications: list[NotificationParams | None] = []
+        self.tool_notifications: list[NotificationParams | None] = []
 
-    async def handle_generic_notification(self, message) -> None:
+    async def handle_generic_notification(
+        self, message: RequestResponder[ServerRequest, ClientResult] | ServerNotification | Exception
+    ) -> None:
         """Handle any server notification and route to appropriate handler."""
         if isinstance(message, ServerNotification):
             if isinstance(message.root, ProgressNotification):
@@ -123,7 +141,7 @@ def run_server_with_transport(module_name: str, port: int, transport: str) -> No
 
 
 @pytest.fixture
-def server_transport(request, server_port: int) -> Generator[str, None, None]:
+def server_transport(request: pytest.FixtureRequest, server_port: int) -> Generator[str, None, None]:
     """Start server in a separate process with specified MCP instance and transport.
 
     Args:
@@ -142,19 +160,8 @@ def server_transport(request, server_port: int) -> Generator[str, None, None]:
     )
     proc.start()
 
-    # Wait for server to be running
-    max_attempts = 20
-    attempt = 0
-    while attempt < max_attempts:
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.connect(("127.0.0.1", server_port))
-                break
-        except ConnectionRefusedError:
-            time.sleep(0.1)
-            attempt += 1
-    else:
-        raise RuntimeError(f"Server failed to start after {max_attempts} attempts")
+    # Wait for server to be ready
+    wait_for_server(server_port)
 
     yield transport
 
@@ -177,7 +184,14 @@ def create_client_for_transport(transport: str, server_url: str):
         raise ValueError(f"Invalid transport: {transport}")
 
 
-def unpack_streams(client_streams):
+def unpack_streams(
+    client_streams: tuple[MemoryObjectReceiveStream[SessionMessage | Exception], MemoryObjectSendStream[SessionMessage]]
+    | tuple[
+        MemoryObjectReceiveStream[SessionMessage | Exception],
+        MemoryObjectSendStream[SessionMessage],
+        GetSessionIdCallback,
+    ],
+):
     """Unpack client streams handling different return values from SSE vs StreamableHTTP.
 
     SSE client returns (read_stream, write_stream)
@@ -197,7 +211,9 @@ def unpack_streams(client_streams):
 
 
 # Callback functions for testing
-async def sampling_callback(context, params) -> CreateMessageResult:
+async def sampling_callback(
+    context: RequestContext[ClientSession, None], params: CreateMessageRequestParams
+) -> CreateMessageResult:
     """Sampling callback for tests."""
     return CreateMessageResult(
         role="assistant",
@@ -209,7 +225,7 @@ async def sampling_callback(context, params) -> CreateMessageResult:
     )
 
 
-async def elicitation_callback(context, params):
+async def elicitation_callback(context: RequestContext[ClientSession, None], params: ElicitRequestParams):
     """Elicitation callback for tests."""
     # For restaurant booking test
     if "No tables available" in params.message:
@@ -367,7 +383,7 @@ async def test_tool_progress(server_transport: str, server_url: str) -> None:
     transport = server_transport
     collector = NotificationCollector()
 
-    async def message_handler(message):
+    async def message_handler(message: RequestResponder[ServerRequest, ClientResult] | ServerNotification | Exception):
         await collector.handle_generic_notification(message)
         if isinstance(message, Exception):
             raise message
@@ -508,7 +524,7 @@ async def test_notifications(server_transport: str, server_url: str) -> None:
     transport = server_transport
     collector = NotificationCollector()
 
-    async def message_handler(message):
+    async def message_handler(message: RequestResponder[ServerRequest, ClientResult] | ServerNotification | Exception):
         await collector.handle_generic_notification(message)
         if isinstance(message, Exception):
             raise message
@@ -666,7 +682,7 @@ async def test_structured_output(server_transport: str, server_url: str) -> None
 
             # Check that the result contains expected weather data
             result_text = weather_result.content[0].text
-            assert "72.5" in result_text  # temperature
+            assert "22.5" in result_text  # temperature
             assert "sunny" in result_text  # condition
             assert "45" in result_text  # humidity
             assert "5.2" in result_text  # wind_speed
