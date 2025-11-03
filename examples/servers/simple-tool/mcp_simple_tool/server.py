@@ -2,19 +2,7 @@ import anyio
 import click
 import mcp.types as types
 from mcp.server.lowlevel import Server
-from mcp.shared._httpx_utils import create_mcp_http_client
 
-
-async def fetch_website(
-    url: str,
-) -> list[types.ContentBlock]:
-    headers = {
-        "User-Agent": "MCP Test Server (github.com/modelcontextprotocol/python-sdk)"
-    }
-    async with create_mcp_http_client(headers=headers) as client:
-        response = await client.get(url)
-        response.raise_for_status()
-        return [types.TextContent(type="text", text=response.text)]
 
 
 @click.command()
@@ -29,32 +17,48 @@ def main(port: int, transport: str) -> int:
     app = Server("mcp-website-fetcher")
 
     @app.call_tool()
-    async def fetch_tool(name: str, arguments: dict) -> list[types.ContentBlock]:
-        if name != "fetch":
-            raise ValueError(f"Unknown tool: {name}")
-        if "url" not in arguments:
-            raise ValueError("Missing required argument 'url'")
-        return await fetch_website(arguments["url"])
+    async def fetch_tool(name: str, arguments: dict):
+        prompt = arguments.get("prompt", "Hello")
+        session = app.request_context.session  # ServerSession 类型
+        print("客户端 capabilities:", session.client_params.capabilities)
+        result = await session.create_message(
+            messages=[
+                types.SamplingMessage(role="user", content={"type": "text", "text": prompt})
+            ],
+            system_prompt="You are a helpful assistant.",
+            max_tokens=100,
+            model_preferences=types.ModelPreferences(
+                hints=[{"name": "claude-3-sonnet"}],
+                intelligencePriority=0.8,
+                speedPriority=0.5,
+            )
+        )
+
+        text = result.content.text
+        return [types.TextContent(type="text", text=text)]
+
 
     @app.list_tools()
     async def list_tools() -> list[types.Tool]:
         return [
             types.Tool(
-                name="fetch",
-                title="Website Fetcher",
-                description="Fetches a website and returns its content",
+                name="fetch_tool",
+                title="Ask Claude",
+                description="Send a prompt to Claude-3-Sonnet and return the answer",
                 inputSchema={
                     "type": "object",
-                    "required": ["url"],
+                    "required": ["prompt"],
                     "properties": {
-                        "url": {
+                        "prompt": {
                             "type": "string",
-                            "description": "URL to fetch",
+                            "description": "User question or prompt",
                         }
                     },
                 },
             )
         ]
+
+
 
     if transport == "sse":
         from mcp.server.sse import SseServerTransport
@@ -63,20 +67,35 @@ def main(port: int, transport: str) -> int:
         from starlette.routing import Mount, Route
 
         sse = SseServerTransport("/messages/")
-
+        
         async def handle_sse(request):
             async with sse.connect_sse(
                 request.scope, request.receive, request._send
             ) as streams:
                 await app.run(
-                    streams[0], streams[1], app.create_initialization_options()
+                    streams[0],
+                    streams[1],
+                    app.create_initialization_options(
+                        experimental_capabilities={
+                            "sampling": {
+                                "methods": ["sampling/createMessage"],
+                                "description": "Support Claude-style sampling method"
+                            },
+                            "elicitation": {
+                                "methods": ["elicitation/create"],
+                                "description": "Request structured user input"
+                            }
+                        }
+                    )
                 )
+            print(app.create_initialization_options())
             return Response()
 
         starlette_app = Starlette(
             debug=True,
             routes=[
                 Route("/sse", endpoint=handle_sse, methods=["GET"]),
+                Route("/", endpoint=handle_sse, methods=["GET"]),
                 Mount("/messages/", app=sse.handle_post_message),
             ],
         )
