@@ -1,12 +1,11 @@
 {
-  "mcpServers": {
-    "sqlite": {
-      "command": "uvx",
-      "args": ["mcp-server-sqlite", "--db-path", "./test.db"]
-    },
-    "puppeteer": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-puppeteer"]
+    "mcpServers": {
+        "myHttpServer": {
+            "transport": "http",
+            "url": "http://183.134.101.137:8654/mcp",
+            "headers": {
+                "Authorization": "Bearer V0Tez0eFLhINFGu7xEhFkNgfHL2rVyLHiyulm+DFD6ESz1nXdUoXtLHY+rDXHQWqMo7etDmZLKlC0g0+7Uxg3AdpYxRGfNxXTBO8wTdFN5vh16LsUKnuaPkAF604NIRofgZlYR+Rr+/b6cgYZ3/UEei5ZarvBvOu8i3QaaD+kJo="
+            }
+        }
     }
-  }
 }

@@ -1,0 +1,31 @@
+// 创建数据库和表
+login(`admin, `123456)
+
+// 1. 会话表 - 存储会话元数据
+dbPath = "dfs://chatbot_sessions"
+if(existsDatabase(dbPath)){
+    dropDatabase(dbPath)
+}
+db = database(dbPath, VALUE, 2023.01.01..2025.12.31)
+
+// 会话主表
+schema_sessions = table(
+    1:0,
+    `session_id`create_time`last_access_time`user_id`status,
+    [STRING, TIMESTAMP, TIMESTAMP, STRING, STRING]
+)
+db.createPartitionedTable(schema_sessions, `sessions, `create_time)
+
+// 2. 会话历史表 - 存储每条消息
+dbPath2 = "dfs://chatbot_messages"
+if(existsDatabase(dbPath2)){
+    dropDatabase(dbPath2)
+}
+db2 = database(dbPath2, VALUE, 2023.01.01..2025.12.31)
+
+schema_messages = table(
+    1:0,
+    `message_id`session_id`timestamp`role`content`tool_calls,
+    [STRING, STRING, TIMESTAMP, STRING, STRING, STRING]
+)
+db2.createPartitionedTable(schema_messages, `messages, `timestamp)

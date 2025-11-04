@@ -19,6 +19,8 @@ dependencies = [
     "requests>=2.31.0",
     "mcp",
     "uvicorn>=0.32.1",
+    "dolphindb",
+    "fastapi"
 ]
 
 [project.scripts]
